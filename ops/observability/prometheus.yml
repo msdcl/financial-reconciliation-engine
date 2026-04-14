@@ -1,0 +1,29 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+  external_labels:
+    service: reconciliation-engine
+    env: local
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # The Spring Boot backend running on the host (bootRun) — reached via the
+  # special host.docker.internal DNS name wired in docker-compose.
+  - job_name: reconciliation-engine
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
+        labels:
+          instance: reconciliation-engine-local
+
+  # OTel Collector self-metrics (processor queue depth, batch durations, etc).
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8889"]
+
+  # Prometheus scraping itself so we can alert on its own health.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

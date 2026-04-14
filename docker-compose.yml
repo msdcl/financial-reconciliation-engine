@@ -1,0 +1,196 @@
+services:
+  # Kafka in KRaft mode (no Zookeeper). Single broker + controller, ~512MB heap.
+  # Profile "streaming" so you can skip it when only working on read models / DB code.
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    profiles: ["streaming", "all"]
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: 'broker,controller'
+      KAFKA_LISTENERS: 'PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093'
+      KAFKA_ADVERTISED_LISTENERS: 'PLAINTEXT://localhost:9092'
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: 'CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT'
+      KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
+      KAFKA_CONTROLLER_QUORUM_VOTERS: '1@localhost:9093'
+      KAFKA_INTER_BROKER_LISTENER_NAME: 'PLAINTEXT'
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+      CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+    mem_limit: 768m
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    profiles: ["core", "all"]
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: reconciliation
+      POSTGRES_USER: recon
+      POSTGRES_PASSWORD: recon_secret
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "max_connections=50"
+      - "-c"
+      - "work_mem=4MB"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U recon -d reconciliation"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    profiles: ["core", "all"]
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    mem_limit: 192m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ---------------------------------------------------------------------
+  # Observability stack: OTel Collector → Prometheus + Tempo + Loki → Grafana
+  # Enable with:  docker compose --profile observability up -d
+  # ---------------------------------------------------------------------
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.115.0
+    profiles: ["observability", "all"]
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./ops/observability/otel-collector-config.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4317:4317"   # OTLP/gRPC
+      - "4318:4318"   # OTLP/HTTP
+      - "8889:8889"   # Prometheus exporter (collector self-metrics)
+    depends_on:
+      - tempo
+      - loki
+    mem_limit: 256m
+
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    profiles: ["observability", "all"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=6h
+      - --web.enable-lifecycle
+    volumes:
+      - ./ops/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./ops/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    mem_limit: 384m
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    profiles: ["observability", "all"]
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./ops/observability/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo_data:/var/tempo
+    ports:
+      - "3200:3200"   # Tempo HTTP API
+    mem_limit: 384m
+
+  loki:
+    image: grafana/loki:3.3.2
+    profiles: ["observability", "all"]
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./ops/observability/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+    mem_limit: 384m
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    profiles: ["observability", "all"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_FEATURE_TOGGLES_ENABLE: traceqlEditor
+    volumes:
+      - ./ops/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - tempo
+      - loki
+    mem_limit: 256m
+
+  # -----------------------------------------------------------------------
+  # AI Agent (Layer 3): LangGraph-based anomaly detection & auto-classification
+  # Enable with:  docker compose --profile ai up -d
+  # Requires: AI_AGENT_OPENAI_API_KEY set in environment or ai-agent/.env
+  # -----------------------------------------------------------------------
+  ai-agent:
+    build:
+      context: ./ai-agent
+      dockerfile: Dockerfile
+    profiles: ["ai", "all"]
+    ports:
+      - "8090:8090"
+    environment:
+      AI_AGENT_DB_HOST: postgres
+      AI_AGENT_DB_PORT: 5432
+      AI_AGENT_DB_NAME: reconciliation
+      AI_AGENT_DB_USER: recon
+      AI_AGENT_DB_PASSWORD: recon_secret
+      AI_AGENT_REDIS_HOST: redis
+      AI_AGENT_REDIS_PORT: 6379
+      AI_AGENT_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      AI_AGENT_BACKEND_BASE_URL: http://backend:8080
+      AI_AGENT_OPENAI_API_KEY: ${AI_AGENT_OPENAI_API_KEY:-}
+      AI_AGENT_OPENAI_MODEL: ${AI_AGENT_OPENAI_MODEL:-gpt-4o-mini}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  postgres_data:
+  prometheus_data:
+  tempo_data:
+  loki_data:
+  grafana_data:

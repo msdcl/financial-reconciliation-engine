@@ -1,0 +1,12 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: reconciliation-engine
+  namespace: reconciliation
+  labels:
+    app.kubernetes.io/name: reconciliation-engine
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: reconciliation-engine

@@ -1,0 +1,71 @@
+{{- if .Values.serviceMonitor.enabled -}}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "reconciliation-engine.fullname" . }}
+  labels:
+    {{- include "reconciliation-engine.labels" . | nindent 4 }}
+    {{- with .Values.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels: {{- include "reconciliation-engine.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: {{ .Values.serviceMonitor.interval }}
+      scrapeTimeout: {{ .Values.serviceMonitor.scrapeTimeout }}
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+{{- end }}
+{{- if .Values.prometheusRule.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "reconciliation-engine.fullname" . }}-slo
+  labels:
+    {{- include "reconciliation-engine.labels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: reconciliation-engine-slo
+      interval: 30s
+      rules:
+        - alert: HttpErrorBudgetBurnFast
+          expr: |
+            (
+              sum(rate(http_server_requests_seconds_count{job="reconciliation-engine",status=~"5.."}[5m]))
+              /
+              sum(rate(http_server_requests_seconds_count{job="reconciliation-engine"}[5m]))
+            ) > 0.01
+          for: 2m
+          labels:
+            severity: critical
+            slo: availability
+          annotations:
+            summary: "Reconciliation engine 5xx rate > 1% over 5m"
+        - alert: HttpLatencyP99High
+          expr: |
+            histogram_quantile(
+              0.99,
+              sum(rate(http_server_requests_seconds_bucket{job="reconciliation-engine"}[5m])) by (le, uri)
+            ) > 0.5
+          for: 5m
+          labels:
+            severity: warning
+            slo: latency
+          annotations:
+            summary: "p99 HTTP latency > 500ms on {{ "{{ $labels.uri }}" }}"
+        - alert: SagaFailuresDetected
+          expr: increase(recon_sagas_failed_total[5m]) > 0
+          for: 1m
+          labels:
+            severity: critical
+            domain: saga
+          annotations:
+            summary: "Saga failures detected"
+{{- end }}

@@ -1,0 +1,17 @@
+apiVersion: v2
+name: reconciliation-engine
+description: Event-sourced financial reconciliation engine (Spring Boot + Kafka + Postgres + Redis)
+type: application
+version: 0.1.0
+appVersion: "0.0.1-SNAPSHOT"
+keywords:
+  - fintech
+  - reconciliation
+  - event-sourcing
+  - cqrs
+  - kafka
+  - spring-boot
+sources:
+  - https://github.com/msdcl/financial-reconciliation-engine
+maintainers:
+  - name: Mahendra Singh Chouhaan

@@ -1,0 +1,117 @@
+groups:
+  - name: reconciliation-engine-slo
+    interval: 30s
+    rules:
+      # --- Availability SLO: 99.9% of HTTP requests must succeed (non-5xx) ---
+      - alert: HttpErrorBudgetBurnFast
+        expr: |
+          (
+            sum(rate(http_server_requests_seconds_count{job="reconciliation-engine",status=~"5.."}[5m]))
+            /
+            sum(rate(http_server_requests_seconds_count{job="reconciliation-engine"}[5m]))
+          ) > 0.01
+        for: 2m
+        labels:
+          severity: critical
+          slo: availability
+        annotations:
+          summary: "Reconciliation engine 5xx rate > 1% over 5m"
+          description: "Burning error budget fast. Current 5xx rate: {{ $value | humanizePercentage }}. Check recent deploys and Tempo traces."
+
+      # --- Latency SLO: p99 HTTP latency < 500ms ---
+      - alert: HttpLatencyP99High
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum(rate(http_server_requests_seconds_bucket{job="reconciliation-engine"}[5m])) by (le, uri)
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          slo: latency
+        annotations:
+          summary: "p99 HTTP latency > 500ms on {{ $labels.uri }}"
+          description: "p99 latency is {{ $value | humanizeDuration }}. Expected < 500ms."
+
+      # --- Saga health: compensation rate should be < 5% of attempts ---
+      - alert: SagaCompensationRateHigh
+        expr: |
+          (
+            sum(rate(recon_sagas_compensated_total[10m]))
+            /
+            sum(rate(recon_sagas_started_total[10m]))
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+          domain: saga
+        annotations:
+          summary: "Saga compensation rate > 5% over 10m"
+          description: "{{ $value | humanizePercentage }} of sagas are rolling back. Investigate downstream dependencies."
+
+      # --- Saga health: no failed sagas ---
+      - alert: SagaFailuresDetected
+        expr: increase(recon_sagas_failed_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          domain: saga
+        annotations:
+          summary: "Saga failures detected"
+          description: "{{ $value }} saga(s) failed in the last 5 minutes. Check saga_state table and SagaOrchestrator logs."
+
+      # --- Saga latency: p95 duration < 2s ---
+      - alert: SagaDurationP95High
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(recon_saga_duration_seconds_bucket[10m])) by (le)
+          ) > 2
+        for: 10m
+        labels:
+          severity: warning
+          domain: saga
+        annotations:
+          summary: "Saga p95 duration > 2s"
+          description: "p95 saga duration is {{ $value | humanizeDuration }}. Check DB locks and Kafka publish latency."
+
+      # --- Reconciliation: discrepancy rate should be < 15% of matches ---
+      - alert: ReconciliationDiscrepancyRateHigh
+        expr: |
+          (
+            sum(rate(recon_reconciliation_discrepancies_total[30m]))
+            /
+            (sum(rate(recon_reconciliation_matched_total[30m])) + sum(rate(recon_reconciliation_discrepancies_total[30m])))
+          ) > 0.15
+        for: 15m
+        labels:
+          severity: warning
+          domain: reconciliation
+        annotations:
+          summary: "Reconciliation discrepancy rate > 15% over 30m"
+          description: "{{ $value | humanizePercentage }} of compared records are discrepancies. Likely upstream feed issue."
+
+      # --- JVM: heap usage pressure ---
+      - alert: JvmHeapUsageHigh
+        expr: |
+          sum(jvm_memory_used_bytes{area="heap",job="reconciliation-engine"})
+          /
+          sum(jvm_memory_max_bytes{area="heap",job="reconciliation-engine"})
+          > 0.85
+        for: 10m
+        labels:
+          severity: warning
+          domain: jvm
+        annotations:
+          summary: "JVM heap > 85%"
+          description: "Heap utilisation is {{ $value | humanizePercentage }}. Consider heap dump or scaling."
+
+      # --- Target down ---
+      - alert: ReconciliationEngineDown
+        expr: up{job="reconciliation-engine"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Reconciliation engine target is DOWN"
+          description: "Prometheus cannot scrape /actuator/prometheus for over 1 minute."

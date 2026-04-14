@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: reconciliation-engine
+  namespace: reconciliation
+  labels:
+    app.kubernetes.io/name: reconciliation-engine
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: reconciliation-engine
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
